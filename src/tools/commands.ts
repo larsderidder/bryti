@@ -205,6 +205,7 @@ export function createWorkRecoveryTools(
             next_offset: nextResponseOffset, delivery: saved.state };
         }
         return toolSuccess({ work_id: parent.id, execution: parent.execution, delivery: parent.delivery,
+          quiet_completion_reason: parent.quietCompletionReason,
           error: parent.error, created_at: parent.createdAt, updated_at: parent.updatedAt,
           request: { text, offset, total_chars: parent.message.text.length, next_offset: nextOffset },
           response,

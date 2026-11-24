@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { IncomingMessage } from "../channels/types.js";
 import { createWorkStore, type WorkStore } from "./store.js";
@@ -73,6 +74,49 @@ describe("durable work receipts", () => {
     expect(store.get(id)).toMatchObject({ execution: "completed", delivery: "pending" });
     store.recordDelivery([id], "delivered");
     expect(store.get(id)).toMatchObject({ execution: "completed", delivery: "delivered" });
+  });
+
+  it("persists quiet completion without claiming delivery or overwriting a terminal reason", () => {
+    const { id } = store.accept({ ...message, raw: { type: "cron" } }).record;
+    store.claim([id]);
+    expect(() => store.finish([id], "failed", undefined, "explicit_silent_reply")).toThrow(/completed/);
+    store.finish([id], "completed", undefined, "explicit_silent_reply");
+    store.finish([id], "completed");
+    store.close();
+    store = createWorkStore(dir);
+    store.recover();
+    expect(store.get(id)).toMatchObject({ execution: "completed", delivery: "none", quietCompletionReason: "explicit_silent_reply" });
+    expect(store.getResponse(id)).toBeNull();
+    expect(store.queued()).toEqual([]);
+  });
+
+  it("migrates old receipts without inventing quiet reasons and reopens idempotently", () => {
+    store.close();
+    const db = new Database(path.join(dir, "work", "receipts.db"));
+    try {
+      db.exec(`DROP TABLE work;
+        CREATE TABLE work (id TEXT PRIMARY KEY, message TEXT NOT NULL,
+          execution TEXT NOT NULL DEFAULT 'queued', delivery TEXT NOT NULL DEFAULT 'none',
+          error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+      const insert = db.prepare("INSERT INTO work VALUES (?, ?, ?, ?, NULL, ?, ?)");
+      for (const execution of ["queued", "completed", "failed", "interrupted"]) {
+        insert.run(execution, JSON.stringify(message), execution, "none", "2026-01-01", "2026-01-01");
+      }
+    } finally {
+      db.close();
+    }
+    store = createWorkStore(dir);
+    store.close();
+    store = createWorkStore(dir);
+    for (const execution of ["queued", "completed", "failed", "interrupted"]) {
+      expect(store.get(execution)).toMatchObject({ execution, delivery: "none", message });
+      expect(store.get(execution)?.quietCompletionReason).toBeUndefined();
+    }
+    store.claim(["queued"]);
+    store.finish(["queued"], "completed", undefined, "explicit_silent_reply");
+    store.close();
+    store = createWorkStore(dir);
+    expect(store.get("queued")?.quietCompletionReason).toBe("explicit_silent_reply");
   });
 
   it("does not turn interrupted execution into success on a late completion", () => {

@@ -1086,6 +1086,9 @@ export async function processMessage(
     }
 
     if (visibleTexts.length === 0 && extractResponseText(lastAssistant).trim() === SILENT_REPLY_TOKEN) {
+      if (isSchedulerMessage) {
+        state.workStore?.finish(msg.workIds ?? [], "completed", undefined, "explicit_silent_reply");
+      }
       console.log(`[agent] Silent reply from ${msg.userId}, suppressing message`);
     } else if (visibleTexts.length > 0) {
       const combinedText = visibleTexts.join("\n\n");

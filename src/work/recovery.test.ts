@@ -32,6 +32,15 @@ describe("work recovery", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("exposes persisted quiet completion separately from delivery", () => {
+    work.finish(parent.workIds!, "completed", undefined, "explicit_silent_reply");
+    work.close();
+    work = createWorkStore(dir);
+    expect(inspectWorkRecovery(dir, parent.workId!)).toMatchObject({
+      execution: "completed", delivery: "none", quiet_completion_reason: "explicit_silent_reply",
+    });
+  });
+
   it("records an operator review without a model, replay or changes to old outcomes", () => {
     work.finish(parent.workIds!, "failed", "Input exceeds the message limit");
     expect(inspectWorkRecovery(dir, parent.workId!).state).toBe("paused");

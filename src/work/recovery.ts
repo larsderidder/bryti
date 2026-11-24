@@ -24,6 +24,7 @@ export function inspectWorkRecovery(dataDir: string, workId: string) {
       state = "awaiting_settlement";
     }
     return { work_id: workId, state, execution: receipt?.execution, delivery: receipt?.delivery,
+      quiet_completion_reason: receipt?.quietCompletionReason,
       error: receipt?.error, created_at: receipt?.createdAt, updated_at: receipt?.updatedAt, reconciled,
       read_only_failure: work.hasReadOnlyFailure(workId),
       automatic_reviews: reviews.map((review) => ({ id: review.id, execution: review.execution, delivery: review.delivery, updated_at: review.updatedAt })),

@@ -7,12 +7,15 @@ import { DEFAULT_THREAD_ID } from "../threads.js";
 
 export type WorkExecution = "queued" | "running" | "completed" | "failed" | "interrupted";
 export type WorkDelivery = "none" | "pending" | "delivered" | "failed" | "unknown";
+/** The application suppressed an explicit acknowledgement, not evidence of no changes. */
+export type WorkQuietCompletionReason = "explicit_silent_reply";
 
 export interface WorkRecord {
   id: string;
   message: IncomingMessage;
   execution: WorkExecution;
   delivery: WorkDelivery;
+  quietCompletionReason?: WorkQuietCompletionReason;
   error?: string;
   createdAt: string;
   updatedAt: string;
@@ -32,7 +35,7 @@ export interface WorkStore {
   get(id: string): WorkRecord | null;
   queued(): WorkRecord[];
   claim(ids: string[]): boolean;
-  finish(ids: string[], execution: "completed" | "failed" | "interrupted", error?: string): void;
+  finish(ids: string[], execution: "completed" | "failed" | "interrupted", error?: string, quietCompletionReason?: WorkQuietCompletionReason): void;
   recordReadOnlyFailure(ids: string[], entryIds: string[]): void;
   hasReadOnlyFailure(id: string): boolean;
   recordDelivery(ids: string[], delivery: WorkDelivery, error?: string): void;
@@ -51,6 +54,7 @@ interface WorkRow {
   message: string;
   execution: WorkExecution;
   delivery: WorkDelivery;
+  quiet_completion_reason: WorkQuietCompletionReason | null;
   error: string | null;
   created_at: string;
   updated_at: string;
@@ -62,6 +66,7 @@ function decode(row: WorkRow): WorkRecord {
     message: JSON.parse(row.message) as IncomingMessage,
     execution: row.execution,
     delivery: row.delivery,
+    quietCompletionReason: row.quiet_completion_reason ?? undefined,
     error: row.error ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -135,6 +140,10 @@ export function createWorkStore(dataDir: string): WorkStore {
       work_id TEXT PRIMARY KEY, entry_ids TEXT NOT NULL
     );
   `);
+  const columns = db.pragma("table_info(work)") as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === "quiet_completion_reason")) {
+    db.exec("ALTER TABLE work ADD COLUMN quiet_completion_reason TEXT");
+  }
   const select = db.prepare("SELECT * FROM work WHERE id = ?");
   const selectQueued = db.prepare("SELECT * FROM work WHERE execution = 'queued' ORDER BY created_at, rowid");
   const insert = db.prepare("INSERT INTO work(id, message, created_at, updated_at) VALUES (?, ?, ?, ?)");
@@ -177,10 +186,13 @@ export function createWorkStore(dataDir: string): WorkStore {
       }
       return true;
     }),
-    finish: db.transaction((ids: string[], execution: "completed" | "failed" | "interrupted", error?: string) => {
-      const update = db.prepare("UPDATE work SET execution = ?, error = COALESCE(?, error), updated_at = ? WHERE id = ? AND execution = 'running'");
+    finish: db.transaction((ids: string[], execution: "completed" | "failed" | "interrupted", error?: string, quietCompletionReason?: WorkQuietCompletionReason) => {
+      if (quietCompletionReason !== undefined && (execution !== "completed" || quietCompletionReason !== "explicit_silent_reply")) {
+        throw new Error("Quiet completion requires completed execution and a supported reason");
+      }
+      const update = db.prepare("UPDATE work SET execution = ?, quiet_completion_reason = ?, error = COALESCE(?, error), updated_at = ? WHERE id = ? AND execution = 'running'");
       for (const id of ids) {
-        update.run(execution, error ?? null, new Date().toISOString(), id);
+        update.run(execution, quietCompletionReason ?? null, error ?? null, new Date().toISOString(), id);
       }
     }),
     recordReadOnlyFailure: db.transaction((ids: string[], entryIds: string[]) => {

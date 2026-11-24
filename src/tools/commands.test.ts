@@ -26,6 +26,18 @@ describe("command tools", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("exposes intentional silence without claiming delivery", async () => {
+    work.finish(target.workIds!, "completed", undefined, "explicit_silent_reply");
+    const inspect = createCommandTools(dir, () => target, 2, launch).find((tool) => tool.name === "work_inspect")!;
+
+    const result = await inspect.execute("inspect", { work_id: target.workId });
+
+    expect(result.details).toMatchObject({
+      execution: "completed", delivery: "none", quiet_completion_reason: "explicit_silent_reply",
+    });
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it("persists a command before launching and returns without waiting", async () => {
     const tools = createCommandTools(dir, () => target, 2, launch);
     const result = await tools[0].execute("call", { command: "sleep 10", cwd: dir, timeout_seconds: 20 });

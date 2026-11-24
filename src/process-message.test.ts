@@ -635,14 +635,38 @@ describe("processMessage pipeline", () => {
     expect(bridge.sent[0].text).toBe("Visible answer");
   });
 
-  it("suppresses SILENT_REPLY_TOKEN without sending a message", async () => {
-    const session = makeUserSession("12345", [assistantMsg(SILENT_REPLY_TOKEN)]);
+  it.each([SILENT_REPLY_TOKEN, "", "Nothing changed"])("records only an explicit silent scheduler reply as quiet completion: %s", async (reply) => {
+    const session = makeUserSession("12345");
+    vi.spyOn(session.session, "prompt").mockImplementation(async () => {
+      session.session.messages.push(fauxAssistantMessage(reply));
+    });
     const state = makeState(config, session, tmpDir);
     const bridge = state.bridges[0] as ReturnType<typeof makeBridge>;
+    const work = createWorkStore(tmpDir);
+    state.workStore = work;
+    const record = work.accept({ ...incomingMsg("Check status"), raw: { type: "cron" } }).record;
+    work.claim([record.id]);
+    try {
+      await processMessage(state, record.message);
 
-    await processMessage(state, incomingMsg("[System: silent scheduler turn]"));
-
-    expect(bridge.sent).toHaveLength(0);
+      if (reply === SILENT_REPLY_TOKEN) {
+        expect(bridge.sent).toHaveLength(0);
+        expect(work.getResponse(record.id)).toBeNull();
+        expect(work.get(record.id)).toMatchObject({ execution: "completed", delivery: "none", quietCompletionReason: "explicit_silent_reply" });
+      } else if (!reply) {
+        expect(bridge.sent).toHaveLength(0);
+        expect(work.getResponse(record.id)).toBeNull();
+        expect(work.get(record.id)).toMatchObject({ execution: "failed", delivery: "none" });
+        expect(work.get(record.id)?.quietCompletionReason).toBeUndefined();
+      } else {
+        expect(bridge.sent).toHaveLength(1);
+        expect(bridge.sent[0].text).toBe(reply);
+        expect(work.get(record.id)?.execution).toBe("completed");
+        expect(work.get(record.id)?.quietCompletionReason).toBeUndefined();
+      }
+    } finally {
+      work.close();
+    }
   });
 
   it("transcribes incoming audio before normal text processing", async () => {
@@ -870,6 +894,7 @@ describe("processMessage pipeline", () => {
       await processMessage(state, record.message);
 
       expect(work.get(record.id)).toMatchObject({ execution: "completed" });
+      expect(work.get(record.id)?.quietCompletionReason).toBeUndefined();
       expect(bridge.sent).toHaveLength(1);
       expect(bridge.sent[0].text).toContain("Not completed: gmail_list.");
       expect(work.getResponse(record.id)?.text).toContain("Not completed: gmail_list.");
