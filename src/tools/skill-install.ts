@@ -14,6 +14,7 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { toolError, toolSuccess } from "./result.js";
 import { isPrivateHostname } from "../util/ssrf.js";
+import { assertMutationPath, captureMutationSnapshot, reviseSkill } from "../mutation-history.js";
 
 const skillInstallSchema = Type.Object({
   name: Type.String({
@@ -103,6 +104,7 @@ export function createSkillInstallTool(dataDir: string): AgentTool<typeof skillI
         }
 
         const stat = fs.statSync(source);
+        assertMutationPath(source);
         if (stat.isDirectory()) {
           // Check for SKILL.md
           const skillMd = path.join(source, "SKILL.md");
@@ -110,7 +112,7 @@ export function createSkillInstallTool(dataDir: string): AgentTool<typeof skillI
             return toolError(`No SKILL.md found in ${source}`);
           }
           // Copy the entire directory
-          fs.cpSync(source, targetDir, { recursive: true });
+          reviseSkill(dataDir, name, captureMutationSnapshot(source)!, source);
           return toolSuccess({
             installed: name,
             path: targetDir,
@@ -119,8 +121,10 @@ export function createSkillInstallTool(dataDir: string): AgentTool<typeof skillI
           });
         } else if (stat.isFile()) {
           // Single file, treat as SKILL.md
-          fs.mkdirSync(targetDir, { recursive: true });
-          fs.copyFileSync(source, path.join(targetDir, "SKILL.md"));
+          reviseSkill(dataDir, name, [
+            { name: "/", data: "", mode: 0o700 },
+            { name: "SKILL.md", data: captureMutationSnapshot(source)![0].data, mode: 0o600 },
+          ], source);
           return toolSuccess({
             installed: name,
             path: targetDir,
@@ -165,8 +169,10 @@ export function createSkillInstallTool(dataDir: string): AgentTool<typeof skillI
         );
       }
 
-      fs.mkdirSync(targetDir, { recursive: true });
-      fs.writeFileSync(path.join(targetDir, "SKILL.md"), content, "utf-8");
+      reviseSkill(dataDir, name, [
+        { name: "/", data: "", mode: 0o700 },
+        { name: "SKILL.md", data: Buffer.from(content).toString("base64"), mode: 0o600 },
+      ], source);
 
       return toolSuccess({
         installed: name,

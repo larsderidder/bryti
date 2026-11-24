@@ -29,6 +29,56 @@ describe("MemoryStore", () => {
     }
   });
 
+  it("retains transactional fact revisions and reversible rollback provenance", () => {
+    const history = createMemoryStore("history-owner", testDir);
+    try {
+      const embedding = new Array(768).fill(0.1);
+      const id = history.addFact("Reversible fact", "test", embedding);
+      history.addFact("Reversible fact", "duplicate", null);
+      expect(history.listFactHistory()).toHaveLength(1);
+      history.removeFact(id);
+      const deletion = history.listFactHistory()[0];
+      history.rollbackFactRevision(deletion.id);
+      expect(history.searchKeyword("Reversible", 10)[0].id).toBe(id);
+      expect(history.searchVector(embedding, 10)[0].id).toBe(id);
+      expect(history.listFactHistory()).toHaveLength(3);
+      const undo = history.listFactHistory()[0];
+      history.rollbackFactRevision(undo.id);
+      expect(history.searchKeyword("Reversible", 10)).toEqual([]);
+      expect(() => history.rollbackFactRevision(history.listFactHistory().at(-1)!.id)).toThrow("intervening");
+    } finally {
+      history.close();
+    }
+  });
+
+  it("rolls back the original insert if history capture fails", () => {
+    const history = createMemoryStore("large-owner", testDir);
+    try {
+      expect(() => history.addFact("x".repeat(1024 * 1024), "test", null)).toThrow("exceeds");
+      expect(history.searchKeyword("x", 10)).toEqual([]);
+      expect(history.listFactHistory()).toEqual([]);
+    } finally {
+      history.close();
+    }
+  });
+
+  it("rejects corrupt fact revisions and bounds retained history", () => {
+    const history = createMemoryStore("bounded-owner", testDir);
+    try {
+      for (let index = 0; index < 105; index++) {
+        history.addFact(`bounded fact ${index}`, "test", null);
+      }
+      expect(history.listFactHistory()).toHaveLength(100);
+      const id = history.listFactHistory()[0].id;
+      const db = new Database(path.join(testDir, "users/bounded-owner/memory.db"));
+      db.prepare("UPDATE fact_history SET before_json = ? WHERE id = ?").run("{}", id);
+      db.close();
+      expect(() => history.rollbackFactRevision(id)).toThrow("Corrupt");
+      expect(history.searchKeyword("bounded", 110)).toHaveLength(105);
+    } finally {
+      history.close();
+    }
+  });
   describe("database creation", () => {
     it("creates database with correct path", () => {
       const dbPath = path.join(testDir, "users", userId, "memory.db");

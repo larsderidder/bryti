@@ -4,6 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { assertMutationPath, reviseCoreMemory } from "../mutation-history.js";
 
 export interface CoreMemory {
   /** Read the full core memory content. */
@@ -28,6 +29,7 @@ function coreMemoryFits(content: string): boolean {
 }
 
 function readFile(filePath: string): string {
+  assertMutationPath(filePath);
   if (!fs.existsSync(filePath)) {
     return "";
   }
@@ -35,8 +37,13 @@ function readFile(filePath: string): string {
   return fs.readFileSync(filePath, "utf-8");
 }
 
-function writeFile(filePath: string, content: string): void {
-  fs.writeFileSync(filePath, content, "utf-8");
+function writeFile(filePath: string, content: string, expected: string): { ok: true } | { ok: false; error: string } {
+  try {
+    reviseCoreMemory(path.dirname(filePath), content, expected);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Core memory update failed. Inspect revision history and any conflicting writes before retrying." };
+  }
 }
 
 function findSection(lines: string[], section: string): { headingIndex: number; nextHeadingIndex: number } | null {
@@ -67,11 +74,13 @@ function buildContent(lines: string[]): string {
  */
 export function createCoreMemory(dataDir: string): CoreMemory {
   const filePath = path.join(dataDir, "core-memory.md");
+  assertMutationPath(filePath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
 
   const legacyPath = path.join(dataDir, "memory.md");
+  assertMutationPath(legacyPath);
   if (!fs.existsSync(filePath) && fs.existsSync(legacyPath)) {
-    fs.copyFileSync(legacyPath, filePath);
+    reviseCoreMemory(dataDir, fs.readFileSync(legacyPath, "utf8"));
     console.log("Migrated memory.md to core-memory.md");
   }
 
@@ -109,8 +118,7 @@ export function createCoreMemory(dataDir: string): CoreMemory {
         return { ok: false, error: CORE_MEMORY_FULL_MESSAGE };
       }
 
-      writeFile(filePath, updatedContent);
-      return { ok: true };
+      return writeFile(filePath, updatedContent, existing);
     },
 
     replace(section: string, oldText: string, newText: string): { ok: true } | { ok: false; error: string } {
@@ -143,9 +151,7 @@ export function createCoreMemory(dataDir: string): CoreMemory {
         return { ok: false, error: CORE_MEMORY_FULL_MESSAGE };
       }
 
-      writeFile(filePath, updatedContent);
-
-      return { ok: true };
+      return writeFile(filePath, updatedContent, existing);
     },
   };
 }

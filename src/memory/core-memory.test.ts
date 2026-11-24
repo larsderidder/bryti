@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createCoreMemory, type CoreMemory } from "./core-memory.js";
+import { listMutationHistory, rollbackMutation } from "../mutation-history.js";
 
 describe("CoreMemory", () => {
   let tempDir: string;
@@ -16,6 +17,23 @@ describe("CoreMemory", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it("records append and replace revisions that survive reopening", () => {
+    coreMemory.append("Preferences", "coffee");
+    coreMemory.replace("Preferences", "coffee", "tea");
+    const revisions = listMutationHistory(tempDir);
+    expect(revisions).toHaveLength(2);
+    rollbackMutation(tempDir, revisions[1].id);
+    expect(createCoreMemory(tempDir).read()).toBe("## Preferences\ncoffee");
+  });
+
+  it("returns a failed update without changing memory when revision history is corrupt", () => {
+    expect(coreMemory.append("Preferences", "coffee")).toEqual({ ok: true });
+    fs.writeFileSync(path.join(tempDir, ".mutation-history", "revisions.json"), "broken history");
+
+    expect(coreMemory.append("Preferences", "tea")).toMatchObject({ ok: false });
+    expect(coreMemory.replace("Preferences", "coffee", "tea")).toMatchObject({ ok: false });
+    expect(coreMemory.read()).toBe("## Preferences\ncoffee");
+  });
   it("returns empty string for fresh file", () => {
     expect(coreMemory.read()).toBe("");
   });

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createSkillInstallTool } from "./skill-install.js";
+import { listMutationHistory, rollbackMutation } from "../mutation-history.js";
 
 let tmpDir: string;
 let tool: ReturnType<typeof createSkillInstallTool>;
@@ -18,6 +19,24 @@ afterEach(() => {
 });
 
 describe("skill_install", () => {
+  it("retains complete previous installations for rollback", async () => {
+    const source = path.join(tmpDir, "source.md");
+    fs.writeFileSync(source, "skill before");
+    await tool.execute("one", { name: "sample", source });
+    fs.writeFileSync(source, "skill after");
+    await tool.execute("two", { name: "sample", source });
+    rollbackMutation(tmpDir, listMutationHistory(tmpDir).at(-1)!.id);
+    expect(fs.readFileSync(path.join(tmpDir, "skills/sample/SKILL.md"), "utf8")).toBe("skill before");
+  });
+
+  it("rejects symlinks within local source trees", async () => {
+    const source = path.join(tmpDir, "source");
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, "SKILL.md"), "skill");
+    fs.symlinkSync("/etc/passwd", path.join(source, "linked"));
+    await expect(tool.execute("link", { name: "sample", source })).rejects.toThrow("Unsafe");
+    expect(fs.existsSync(path.join(tmpDir, "skills/sample"))).toBe(false);
+  });
   it("installs from a local directory", async () => {
     // Create a fake skill directory
     const srcDir = path.join(tmpDir, "src-skill");

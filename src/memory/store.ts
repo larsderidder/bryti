@@ -17,6 +17,21 @@ import { cosineSimilarity } from "../util/math.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { assertMutationPath } from "../mutation-history.js";
+
+export interface FactRevision {
+  id: string;
+  factId: string;
+  timestamp: number;
+  source: string;
+}
+
+export interface FactHistory {
+  /** List revision metadata for this user and database. */
+  listFactHistory(): FactRevision[];
+  /** Restore a revision only when the full current fact matches. */
+  rollbackFactRevision(id: string): void;
+}
 
 export interface ScoredResult {
   id: string;
@@ -76,7 +91,7 @@ function deserializeEmbedding(buffer: Buffer): number[] {
  * @param userId User ID for isolation
  * @param dataDir Base data directory
  */
-export function createMemoryStore(userId: string, dataDir: string): MemoryStore {
+export function createMemoryStore(userId: string, dataDir: string): MemoryStore & FactHistory {
   // Schema overview:
   //   facts               — main table; one row per stored fact
   //                         (id TEXT PK, content, source, timestamp, hash)
@@ -89,11 +104,19 @@ export function createMemoryStore(userId: string, dataDir: string): MemoryStore 
   //
   // Three triggers (facts_ai, facts_ad, facts_au) keep facts_fts in sync with
   // facts automatically on insert, delete, and update.
+  if (!userId || userId === "." || userId === ".." || /[/\\\\]/.test(userId)) {
+    throw new Error("Invalid memory owner");
+  }
   const userDir = path.join(dataDir, "users", userId);
-  fs.mkdirSync(userDir, { recursive: true });
+  assertMutationPath(userDir);
+  fs.mkdirSync(userDir, { recursive: true, mode: 0o700 });
 
   const dbPath = path.join(userDir, "memory.db");
+  assertMutationPath(dbPath);
+  assertMutationPath(`${dbPath}-wal`);
+  assertMutationPath(`${dbPath}-shm`);
   const db = new Database(dbPath);
+  fs.chmodSync(dbPath, 0o600);
 
   // Load the sqlite-vec extension. This is a no-op if the shared library is
   // missing; we catch the error and fall back to the full-scan path.
@@ -153,6 +176,46 @@ export function createMemoryStore(userId: string, dataDir: string): MemoryStore 
       FOREIGN KEY (id) REFERENCES facts(id) ON DELETE CASCADE
     );
   `);
+
+  db.exec(`CREATE TABLE IF NOT EXISTS fact_history (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    owner TEXT NOT NULL,
+    fact_id TEXT NOT NULL,
+    timestamp INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json TEXT NOT NULL
+  )`);
+  const historyOwner = JSON.stringify([path.resolve(dbPath), userId]);
+  type FactImage = { id: string; content: string; source: string; timestamp: number; hash: string; embedding: string | null };
+  function factImage(id: string): string {
+    const row = db.prepare(`SELECT f.id, f.content, f.source, f.timestamp, f.hash, fe.embedding
+      FROM facts f LEFT JOIN fact_embeddings fe ON fe.id = f.id WHERE f.id = ?`).get(id) as
+      (Omit<FactImage, "embedding"> & { embedding: Buffer | null }) | undefined;
+    if (!row) {
+      return "null";
+    }
+    let embedding: string | null = null;
+    if (row.embedding) {
+      embedding = row.embedding.toString("base64");
+    }
+    return JSON.stringify({ ...row, embedding });
+  }
+  function recordFact(id: string, before: string, after: string, source = "mutation"): void {
+    if (Buffer.byteLength(before) + Buffer.byteLength(after) > 1024 * 1024) {
+      throw new Error("Fact history revision exceeds 1 MiB");
+    }
+    const checksum = crypto.createHash("sha256").update(JSON.stringify([historyOwner, id, before, after, source])).digest("hex");
+    db.prepare(`INSERT INTO fact_history(id, owner, fact_id, timestamp, before_json, after_json, source, checksum)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), historyOwner, id, Date.now(), before, after, source, checksum);
+    db.prepare(`DELETE FROM fact_history WHERE sequence NOT IN
+      (SELECT sequence FROM fact_history ORDER BY sequence DESC LIMIT 100)`).run();
+    while ((db.prepare("SELECT COALESCE(SUM(length(before_json) + length(after_json)), 0) AS bytes FROM fact_history").get() as { bytes: number }).bytes > 8 * 1024 * 1024) {
+      db.prepare("DELETE FROM fact_history WHERE sequence = (SELECT MIN(sequence) FROM fact_history)").run();
+    }
+  }
 
   // Create the vec0 ANN index when sqlite-vec loaded successfully.
   // Uses cosine distance to match the previous ranking behaviour.
@@ -258,6 +321,49 @@ export function createMemoryStore(userId: string, dataDir: string): MemoryStore 
   `);
 
   return {
+    listFactHistory(): FactRevision[] {
+      return db.prepare(`SELECT id, fact_id AS factId, timestamp, source FROM fact_history
+        WHERE owner = ? ORDER BY sequence DESC`).all(historyOwner) as FactRevision[];
+    },
+
+    rollbackFactRevision(id: string): void {
+      db.transaction(() => {
+        const row = db.prepare("SELECT * FROM fact_history WHERE id = ? AND owner = ?").get(id, historyOwner) as
+          { fact_id: string; before_json: string; after_json: string; source: string; checksum: string } | undefined;
+        if (!row || factImage(row.fact_id) !== row.after_json) {
+          throw new Error("Fact revision missing or has intervening changes");
+        }
+        const checksum = crypto.createHash("sha256").update(JSON.stringify([historyOwner, row.fact_id, row.before_json, row.after_json, row.source])).digest("hex");
+        if (row.checksum !== checksum) {
+          throw new Error("Corrupt fact history");
+        }
+        const before: FactImage | null = JSON.parse(row.before_json);
+        if (before !== null && (before.id !== row.fact_id || typeof before.content !== "string" ||
+            typeof before.source !== "string" || !Number.isFinite(before.timestamp) ||
+            crypto.createHash("sha256").update(before.content).digest("hex").slice(0, 16) !== before.hash ||
+            before.embedding !== null && (typeof before.embedding !== "string" ||
+              Buffer.from(before.embedding, "base64").toString("base64") !== before.embedding))) {
+          throw new Error("Corrupt fact history");
+        }
+        const current = selectRowid.get(row.fact_id);
+        if (current && deleteEmbeddingVec) {
+          deleteEmbeddingVec.run(BigInt(current.rowid));
+        }
+        deleteEmbedding.run(row.fact_id);
+        deleteFact.run(row.fact_id);
+        if (before) {
+          const inserted = insertFact.run(before.id, before.content, before.source, before.timestamp, before.hash);
+          if (before.embedding !== null) {
+            const blob = Buffer.from(before.embedding, "base64");
+            insertEmbedding.run(before.id, blob);
+            if (insertEmbeddingVec) {
+              insertEmbeddingVec.run(BigInt(inserted.lastInsertRowid), blob);
+            }
+          }
+        }
+        recordFact(row.fact_id, row.after_json, factImage(row.fact_id), `rollback:${id}`);
+      })();
+    },
     /**
      * Add a fact to the store and return its ID.
      *
@@ -272,49 +378,46 @@ export function createMemoryStore(userId: string, dataDir: string): MemoryStore 
      * probability at the fact counts this store will realistically handle.
      */
     addFact(content: string, source: string, embedding: number[] | null): string {
-      const hash = crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
-
-      // Fast path: content already stored — return existing ID.
-      const existing = selectByHash.get(hash);
-      if (existing) {
-        return existing.id;
-      }
-
-      const id = crypto.randomUUID();
-      const timestamp = Date.now();
-
-      const info = insertFact.run(id, content, source, timestamp, hash);
-
-      // Store embedding when available. Without it the fact is still
-      // searchable via FTS5 keyword search; only vector similarity is lost.
-      if (embedding !== null) {
-        const blob = serializeEmbedding(embedding);
-        // Always keep the blob copy in fact_embeddings (backfill source +
-        // fallback when sqlite-vec is absent).
-        insertEmbedding.run(id, blob);
-        // Also insert into the ANN index when the extension is loaded.
-        if (insertEmbeddingVec !== null) {
-          try {
-            insertEmbeddingVec.run(BigInt(info.lastInsertRowid), blob);
-          } catch (vecErr) {
-            console.error("[memory] vec0 insert failed, skipping ANN index:", vecErr);
+      return db.transaction(() => {
+        const hash = crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
+        const existing = selectByHash.get(hash);
+        if (existing) {
+          return existing.id;
+        }
+        const id = crypto.randomUUID();
+        const info = insertFact.run(id, content, source, Date.now(), hash);
+        if (embedding !== null) {
+          const blob = serializeEmbedding(embedding);
+          insertEmbedding.run(id, blob);
+          if (insertEmbeddingVec !== null) {
+            try {
+              insertEmbeddingVec.run(BigInt(info.lastInsertRowid), blob);
+            } catch (vecErr) {
+              console.error("[memory] vec0 insert failed, skipping ANN index:", vecErr);
+            }
           }
         }
-      }
-
-      return id;
+        recordFact(id, "null", factImage(id), source);
+        return id;
+      })();
     },
 
     removeFact(id: string): void {
-      // Look up the rowid before deleting the fact row (the row is gone after).
-      if (deleteEmbeddingVec !== null) {
-        const row = selectRowid.get(id);
-        if (row) {
-          deleteEmbeddingVec.run(BigInt(row.rowid));
+      db.transaction(() => {
+        const before = factImage(id);
+        if (before === "null") {
+          return;
         }
-      }
-      deleteEmbedding.run(id);
-      deleteFact.run(id);
+        if (deleteEmbeddingVec !== null) {
+          const row = selectRowid.get(id);
+          if (row) {
+            deleteEmbeddingVec.run(BigInt(row.rowid));
+          }
+        }
+        deleteEmbedding.run(id);
+        deleteFact.run(id);
+        recordFact(id, before, "null");
+      })();
     },
 
     /**
