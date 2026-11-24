@@ -670,17 +670,16 @@ export async function promptWithFallback(
       continue;
     }
 
-    // Restore the primary on a new request, including sessions saved on a fallback.
-    if (session.model?.provider !== model.provider || session.model?.id !== model.id) {
-      console.log(`[fallback] Switching to model ${modelString} for user ${userId}`);
-      await session.setModel(model);
-    }
-    if (controls && !controls.shouldContinue()) {
-      throw new Error("Prompt cancelled after watchdog timeout");
-    }
-
     let thrownError: unknown = null;
     try {
+      // Model selection also checks authentication, so it belongs to this candidate's failure boundary.
+      if (session.model?.provider !== model.provider || session.model?.id !== model.id) {
+        console.log(`[fallback] Switching to model ${modelString} for user ${userId}`);
+        await session.setModel(model);
+      }
+      if (controls && !controls.shouldContinue()) {
+        throw new Error("Prompt cancelled after watchdog timeout");
+      }
       await session.prompt(text, imageContent ? { images: imageContent } : undefined);
     } catch (err) {
       if (err instanceof Error && err.message.startsWith("Agent is already processing")) {

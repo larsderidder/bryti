@@ -127,6 +127,62 @@ describe("promptWithFallback", () => {
     );
   });
 
+  it("tries the fallback when primary authentication fails during model selection", async () => {
+    const authError = new Error("OAuth refresh failed");
+    const session = makeSession({
+      modelId: "saved",
+      setModelFn: vi.fn().mockRejectedValueOnce(authError).mockResolvedValueOnce(undefined),
+    });
+    const registry = makeRegistry({
+      "test/primary": makeModel("primary"),
+      "test/fallback": makeModel("fallback"),
+    });
+
+    const result = await promptWithFallback(session, "hello", makeConfig("test/primary", ["test/fallback"]), registry, "user1");
+
+    expect(result).toEqual({ modelUsed: "test/fallback", fallbacksUsed: 1 });
+    expect(session.setModel).toHaveBeenNthCalledWith(1, makeModel("primary"));
+    expect(session.setModel).toHaveBeenNthCalledWith(2, makeModel("fallback"));
+    expect(session.prompt).toHaveBeenCalledExactlyOnceWith("hello", undefined);
+  });
+
+  it("reports the final authentication failure without prompting an unselected model", async () => {
+    const finalError = new Error("Fallback credentials unavailable");
+    const session = makeSession({
+      modelId: "saved",
+      setModelFn: vi.fn().mockRejectedValueOnce(new Error("Primary credentials unavailable")).mockRejectedValueOnce(finalError),
+    });
+    const registry = makeRegistry({
+      "test/primary": makeModel("primary"),
+      "test/fallback": makeModel("fallback"),
+    });
+
+    await expect(promptWithFallback(session, "hello", makeConfig("test/primary", ["test/fallback"]), registry, "user1"))
+      .rejects.toBe(finalError);
+    expect(session.prompt).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back after cancellation during a failed authentication check", async () => {
+    let active = true;
+    const session = makeSession({
+      modelId: "saved",
+      setModelFn: vi.fn(async () => {
+        active = false;
+        throw new Error("OAuth refresh failed");
+      }),
+    });
+    const registry = makeRegistry({
+      "test/primary": makeModel("primary"),
+      "test/fallback": makeModel("fallback"),
+    });
+
+    await expect(promptWithFallback(session, "hello", makeConfig("test/primary", ["test/fallback"]), registry, "user1", undefined, {
+      shouldContinue: () => active,
+    })).rejects.toThrow("cancelled");
+    expect(session.setModel).toHaveBeenCalledOnce();
+    expect(session.prompt).not.toHaveBeenCalled();
+  });
+
   it("does not change models or retry a busy session", async () => {
     const busy = new Error("Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
     const session = makeSession({ promptFn: vi.fn().mockRejectedValue(busy) });
