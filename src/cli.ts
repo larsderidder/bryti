@@ -2,7 +2,9 @@
 // Load .env from cwd or data dir (whichever exists)
 import { existsSync } from "node:fs";
 try {
-  if (existsSync(".env")) {
+  if (process.argv[2] === "health") {
+    // Passive inspection never loads credentials from environment files.
+  } else if (existsSync(".env")) {
     process.loadEnvFile(".env");
   } else {
     // Defer full resolution until after imports, but try common locations
@@ -39,6 +41,29 @@ import { googleClient } from "./integrations/google-tools.js";
 import { createProjectionStore } from "./projection/store.js";
 import { createWorkStore } from "./work/store.js";
 import { inspectWorkRecovery, reconcileWorkAsOperator } from "./work/recovery.js";
+import { collectHealth } from "./health.js";
+import { cmdHistory } from "./mutation-cli.js";
+
+/** Explicit user scope prevents silently inspecting a configured default user. */
+export function cmdHealth(dataDir: string, userId: string | undefined, json = false): void {
+  if (!userId || userId.startsWith("--")) {
+    throw new Error("health requires an explicit --user-id");
+  }
+  const report = collectHealth(dataDir, userId);
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  console.log(`Health: ${report.status} (passive, ${report.observedAt})`);
+  console.log(`Provider failure: ${report.lastProviderFailureAt ?? "unknown"}; auth failure: ${report.lastAuthFailureAt ?? "unknown"}`);
+  for (const [name, check] of Object.entries(report.checks)) {
+    let counts = "";
+    if (check.counts) {
+      counts = ` ${JSON.stringify(check.counts)}`;
+    }
+    console.log(`${name}: ${check.status}, ${check.observedAt ?? "unknown"}. ${check.detail}${counts}`);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Version
@@ -506,6 +531,15 @@ Commands:
   models status
     Show resolved primary/fallback models, provider API modes, auth hints, and embeddings config.
 
+  health --user-id <id> [--json]
+    Inspect passive local evidence without probes or recovery actions.
+
+  history files list|rollback [--revision <id>]
+    Inspect or undo skill and core-memory revisions.
+
+  history facts list|rollback --user-id <id> [--revision <id>]
+    Inspect or undo archival fact revisions.
+
   google login --account <alias> [--email <address>] [--port <port>]
     Connect a private Google account from the operator terminal. Supports SSH forwarding.
 
@@ -593,9 +627,20 @@ async function main(): Promise<void> {
   }
 
   const dataDir = resolveDataDir();
+  if (command === "health") {
+    if (argv.includes("--data-dir") && (!opt("--data-dir") || opt("--data-dir")!.startsWith("--"))) {
+      throw new Error("--data-dir requires a path");
+    }
+    cmdHealth(dataDir, opt("--user-id"), flag("--json"));
+    return;
+  }
   const userId = resolveUserId(dataDir);
 
   switch (command) {
+    case "history": {
+      cmdHistory(dataDir, positional(1) ?? "", positional(2) ?? "list", opt("--revision"), opt("--user-id"));
+      break;
+    }
     case "work": {
       const owner = opt("--user-id");
       if (!owner) {

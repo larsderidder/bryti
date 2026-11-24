@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cmdWebE2EEInvite, cmdWork } from "./cli.js";
+import { cmdHealth, cmdWebE2EEInvite, cmdWork } from "./cli.js";
+import { spawnSync } from "node:child_process";
 import { invitesPath } from "./web-e2ee/invite-store.js";
 import { createWorkStore } from "./work/store.js";
 import { createProjectionStore } from "./projection/store.js";
@@ -91,4 +92,44 @@ describe("CLI work recovery", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+
+describe("CLI passive health", () => {
+  it("requires explicit scope and formats both text and JSON", () => {
+    const dir = fs.mkdtempSync("/tmp/bryti-cli-health-");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(() => cmdHealth(dir, undefined)).toThrow(/explicit --user-id/);
+      cmdHealth(dir, "u", true);
+      expect(JSON.parse(log.mock.calls.at(-1)![0])).toMatchObject({ mode: "passive", status: "unknown" });
+      cmdHealth(dir, "u");
+      expect(log.mock.calls.flat().join("\n")).toContain("Health: unknown (passive");
+      expect(fs.readdirSync(dir)).toEqual([]);
+    } finally {
+      log.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("honors --data-dir without requiring configuration or environment files", () => {
+    const dir = fs.mkdtempSync("/tmp/bryti-cli-health-entry-");
+    try {
+      // A config file is deliberately absent.
+      fs.writeFileSync(path.join(dir, ".env"), "unused=unused");
+      const result = spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", "health", "--data-dir", dir, "--user-id", "u", "--json"], {
+        cwd: path.resolve(import.meta.dirname, ".."), encoding: "utf8", timeout: 30000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ mode: "passive", checks: { work: { status: "unknown" } } });
+      expect(fs.readdirSync(dir)).toEqual([".env"]);
+      const missing = spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", "health", "--data-dir", dir], {
+        cwd: path.resolve(import.meta.dirname, ".."), encoding: "utf8", timeout: 30000,
+      });
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain("explicit --user-id");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 });
