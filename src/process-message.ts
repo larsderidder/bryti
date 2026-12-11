@@ -397,7 +397,11 @@ async function deliverGeneratedResponse(state: AppState, msg: IncomingMessage, t
     }
   }
   try {
-    await state.historyManager.append({ role: "assistant", content: text });
+    let origin: "human" | "automation" = "human";
+    if (isInternalMessage(msg)) {
+      origin = "automation";
+    }
+    await state.historyManager.append({ role: "assistant", content: text, userId: msg.userId, origin });
   } catch {
     console.warn("[history] Assistant audit append failed; completed response retained");
   }
@@ -917,9 +921,18 @@ export async function processMessage(
             })
             .join(" ")
         : "";
+    let historyOrigin: "human" | "automation" = "human";
+    let historyUserText: string | undefined = userIntent;
+    if (isSchedulerMessage) {
+      historyOrigin = "automation";
+      historyUserText = undefined;
+    }
     await state.historyManager.append({
       role: "user",
       content: msg.text + imageLogSuffix,
+      userId: msg.userId,
+      origin: historyOrigin,
+      userText: historyUserText,
     });
 
     const isUserMessage = !isSchedulerMessage;

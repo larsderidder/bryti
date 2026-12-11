@@ -10,6 +10,11 @@ import path from "node:path";
 export interface ChatMessage {
   role: "user" | "assistant" | "system" | "tool";
   content: string;
+  /** Owning user and initiating turn, set by the application rather than message text. */
+  userId?: string;
+  origin?: "human" | "automation";
+  /** Original human request, excluding extracted documents and system notices. */
+  userText?: string;
   tool_calls?: Array<{
     id: string;
     type: "function";

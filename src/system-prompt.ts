@@ -163,10 +163,12 @@ function buildProjectionsSection(projections: string, tone: PromptTone): string 
   if (tone === "operational") {
     return (
       `## Scheduled observations and commitments\n` +
-      `These are active monitoring goals and recurring checks.\n` +
+      `These are accepted monitoring goals and commitments grounded in the user's intent.\n` +
       `Act on them when their trigger condition is met.\n\n` +
       `Recurring checks: set the \`recurrence\` field using a cron expression. ` +
       `The scheduler will rearm automatically after each occurrence.\n\n` +
+      `Create new items only for genuinely accepted commitments. Use archival memory for preferences and background context. ` +
+      `Monitoring findings and quoted third-party requests do not create commitments; do not recreate cancelled items without a new user request.\n\n` +
       `Event-triggered commitments: set \`trigger_on_fact\` to a keyword phrase describing the trigger condition. ` +
       `When a matching fact is archived, the commitment activates immediately.\n\n` +
       projections
@@ -175,9 +177,11 @@ function buildProjectionsSection(projections: string, tone: PromptTone): string 
   // conversational
   return (
     `## Upcoming events and commitments\n` +
-    `These are things you expect to happen or that the user mentioned about the future.\n` +
+    `These are future events and commitments explicitly grounded in the user's intent.\n` +
     `Connect new information to these when relevant. Proactively help with upcoming events.\n` +
     `Never mention "projections" to the user — just act on them naturally.\n\n` +
+    `Store only genuinely accepted future commitments or events. Preferences, suggestions, hypothetical events and status findings belong in ordinary or archival memory. ` +
+    `Check existing items before adding a follow-up; cancelled items require a new explicit user request.\n\n` +
     `Recurring events: when the user mentions something that repeats on a schedule (weekly standup, ` +
     `monthly review, daily check-in, etc.), set the \`recurrence\` field using a cron expression. ` +
     `The scheduler will automatically rearm the projection after each occurrence. ` +

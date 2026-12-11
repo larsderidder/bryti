@@ -97,7 +97,9 @@ describe("Reflection deduplication", () => {
 
   function writeHistory(entries: Array<{ role: string; content: string; timestamp: string }>): void {
     const today = new Date().toISOString().slice(0, 10);
-    const lines = entries.map((e) => JSON.stringify(e)).join("\n") + "\n";
+    const lines = entries.map((entry) => JSON.stringify({
+      ...entry, userId: "12345", origin: "human", userText: entry.content,
+    })).join("\n") + "\n";
     fs.writeFileSync(path.join(historyDir, `${today}.jsonl`), lines);
   }
 
@@ -111,7 +113,8 @@ describe("Reflection deduplication", () => {
     const mockLlm: typeof sdkComplete = async () =>
       JSON.stringify({
         project: [
-          { summary: "Dentist appointment", when: "2026-04-01", resolution: "day" },
+          { summary: "Dentist appointment", when: "2026-04-01", resolution: "day",
+            source: { turn: 0, quote: "I have a dentist appointment on 2026-04-01" } },
         ],
         archive: [],
       } satisfies ReflectionOutput);

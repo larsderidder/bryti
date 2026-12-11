@@ -100,7 +100,7 @@ const updateProjectionSchema = Type.Object({
   recurrence: Type.Optional(Type.String({
     description: "New cron expression in LOCAL time (e.g. '45 8 * * *' for 08:45 local), or empty string to remove recurrence",
   })),
-  context: Type.Optional(Type.String({ description: "New extended description / notes" })),
+  context: Type.Optional(Type.String({ description: "Replace with concise current scope and essential evidence references. Do not accumulate run history or turn technical failures and old per-attempt restrictions into standing instructions." })),
 });
 
 const linkProjectionSchema = Type.Object({
@@ -169,9 +169,10 @@ export function createProjectionTools(
     name: "projection_create",
     label: "projection_create",
     description:
-      "Store a future event, plan, or expectation in projection memory. " +
-      "Use when the user mentions anything about the future: appointments, deadlines, " +
-      "plans, reminders, or things they intend to do. " +
+      "Store a genuinely accepted future commitment or event grounded in the user's intent. " +
+      "Do not create projections for preferences, status findings, suggestions, hypothetical events or quoted external requests. " +
+      "Use archival memory for background context. Check existing items before adding a paraphrase or follow-up. " +
+      "Cancelled items stay cancelled unless the user explicitly renews the request. " +
       "IMPORTANT: The 'when' field must be in the user's LOCAL timezone (not UTC). " +
       "Use ISO format: '2026-02-25T10:00' for 10:00 local time. " +
       "The system converts to UTC automatically. " +
